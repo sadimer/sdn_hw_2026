@@ -3,6 +3,7 @@
 Start from the repository root:
     osken-manager --ofp-tcp-listen-port 6653 tasks/task_2/task.py
 """
+
 import json
 import sys
 from pathlib import Path
@@ -14,7 +15,11 @@ if str(ROOT) not in sys.path:
 from tasks.task_1.task import FlowMonitorApp
 from tasks.task_2.policy import PolicyEngine
 
-POLICY = json.loads((ROOT / 'config/policies.json').read_text(encoding='utf-8'))
+from os_ken.lib.packet import ether_types
+
+from common.forwarding import BLOCK_PRIORITY
+
+POLICY = json.loads((ROOT / "config/policies.json").read_text(encoding="utf-8"))
 
 
 class AnomalyDetectionApp(FlowMonitorApp):
@@ -24,12 +29,23 @@ class AnomalyDetectionApp(FlowMonitorApp):
 
     def on_switch_reset(self, dpid):
         super().on_switch_reset(dpid)
-        if hasattr(self, 'policy'):
+        if hasattr(self, "policy"):
             self.policy.reset(dpid)
 
     def after_rates(self, dpid, timestamp, rates):
         """TODO: check rates using PolicyEngine and add OFP drop flows."""
-        pass
+
+        datapath = self.datapaths.get(dpid)
+        if datapath is None:
+            return
+        for decision in self.policy.evaluate(dpid, timestamp, rates):
+            self.install_block(datapath, decision.src_ip, decision.block_seconds)
+            self.logger.info(
+                "dpid=%s block src=%s for %s",
+                dpid,
+                decision.src_ip,
+                decision.block_seconds,
+            )
 
     def install_block(self, datapath, src_ip, seconds):
         """TODO: send a higher-priority IPv4 src drop flow.
@@ -41,7 +57,16 @@ class AnomalyDetectionApp(FlowMonitorApp):
         * hard_timeout=seconds; block disappears automatically in OVS
         * leave ARP and traffic of other sources untouched
         """
-        pass
+        parser = datapath.ofproto_parser
+        match = parser.OFPMatch(eth_type=ether_types.ETH_TYPE_IP, ipv4_src=src_ip)
+        msg = parser.OFPFlowMod(
+            datapath=datapath,
+            priority=BLOCK_PRIORITY,
+            match=match,
+            instructions=[],
+            hard_timeout=int(seconds),
+        )
+        datapath.send_msg(msg)
 
     def blocked_sources(self, dpid, timestamp):
         return self.policy.active(dpid, timestamp)
