@@ -49,8 +49,7 @@ class FlowMonitorApp(ForwardingSwitch):
             hub.sleep(float(CONFIG['poll_interval']))
 
     def request_stats(self, datapath: Datapath):
-        """TODO: periodically send OFPFlowStatsRequest to a switch.
-
+        """
         Request only the IPv4 forwarding rules (FORWARD_COOKIE) where possible.
         Do not send a new request if the previous one is still outstanding,
         unless it has timed out.
@@ -70,7 +69,7 @@ class FlowMonitorApp(ForwardingSwitch):
             )
         )
         datapath.set_xid(msg)
-        
+
         self._pendings[datapath.id] = PendingStatRequest(
             start_time=time.monotonic(),
             xid=msg.xid,
@@ -85,7 +84,22 @@ class FlowMonitorApp(ForwardingSwitch):
         to convert OFPFlowStats to FlowCounter objects. Then call:
             self.publish_sample(dpid, time.monotonic(), flow_counters)
         """
-        pass
+        from dataclasses import replace
+
+        message = ev.msg
+        datapath: Datapath = message.datapath
+
+        pending = self._pendings.get(datapath.id)
+        if not pending or self._is_deadlined(pending) or pending.xid != message.xid:
+            return
+
+        merged = pending.parts + message.body
+        if message.flags & ev.msg.datapath.ofproto.OFPMPF_REPLY_MORE != 0:
+            self._pendings[datapath.id] = replace(pending, parts=merged)
+            return
+
+        self._pendings.pop(datapath.id)
+        self.publish_sample(datapath.id, time.monotonic(), forwarding_counters(merged))
 
     def publish_sample(self, dpid, timestamp, flow_counters):
         rates = self.tracker.update(dpid, timestamp, flow_counters)
