@@ -27,21 +27,28 @@ class AnomalyDetectionApp(FlowMonitorApp):
         if hasattr(self, 'policy'):
             self.policy.reset(dpid)
 
+    def get_datapath_by_dpid(self, dpid: int):
+        for dp in list(self.datapaths.values()):
+            if dp.id == dpid:
+                return dp
+        return None
+
     def after_rates(self, dpid, timestamp, rates):
-        """TODO: check rates using PolicyEngine and add OFP drop flows."""
-        pass
+        for i in self.policy.evaluate(dpid, timestamp, rates):
+            dp = self.get_datapath_by_dpid(dpid)
+            if dp is not None:
+                self.install_block(dp, i.src_ip, i.block_seconds)
 
     def install_block(self, datapath, src_ip, seconds):
-        """TODO: send a higher-priority IPv4 src drop flow.
+        self.logger.info("Block %s on h%d", src_ip, datapath.id)
 
-        Requirements:
-        * match eth_type=0x0800 and ipv4_src=src_ip
-        * priority higher than the forwarding rules
-        * no output actions/instructions (drop)
-        * hard_timeout=seconds; block disappears automatically in OVS
-        * leave ARP and traffic of other sources untouched
-        """
-        pass
+        datapath.send_msg(datapath.ofproto_parser.OFPFlowMod(
+            datapath=datapath,
+            priority=300,
+            match=datapath.ofproto_parser.OFPMatch(0x0800, src_ip),
+            instructions=[],
+            hard_timeout=seconds
+        ))
 
     def blocked_sources(self, dpid, timestamp):
         return self.policy.active(dpid, timestamp)
