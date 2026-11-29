@@ -27,5 +27,35 @@ class FlowRateTracker:
         * Handle flow deletion, counter resets and non-increasing timestamps.
         * Do not mix different switch DPIDs.
         """
-        # TODO: implement the algorithm. Returning {} is intentional.
-        return {}
+        previous = self._snapshots.get(dpid)
+        current = DatapathStatisticStorage(
+            timestamp=timestamp,
+            flows={flow.flow_id: flow for flow in flows},
+        )
+        elapsed = timestamp - previous.timestamp if previous is not None else 0.0
+        rates: dict[str, SourceRate] = {}
+
+        for flow_id, flow in current.flows.items():
+            delta_packets = 0
+            delta_bytes = 0
+            old = previous.flows.get(flow_id) if previous is not None else None
+            if old is not None and old.src_ip == flow.src_ip and elapsed > 0:
+                restarted = (
+                    old.duration is not None
+                    and flow.duration is not None
+                    and flow.duration < old.duration
+                )
+                if not restarted:
+                    delta_packets = max(0, flow.packets - old.packets)
+                    delta_bytes = max(0, flow.bytes - old.bytes)
+
+            total = rates.get(flow.src_ip, SourceRate(0, 0, 0.0, 0.0))
+            rates[flow.src_ip] = SourceRate(
+                packets=total.packets + flow.packets,
+                bytes=total.bytes + flow.bytes,
+                pps=total.pps + (delta_packets / elapsed if elapsed > 0 else 0.0),
+                bps=total.bps + (delta_bytes * 8 / elapsed if elapsed > 0 else 0.0),
+            )
+
+        self._snapshots[dpid] = current
+        return rates
