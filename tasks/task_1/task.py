@@ -32,7 +32,8 @@ class FlowMonitorApp(ForwardingSwitch):
         super().__init__(*args, **kwargs)
         self.tracker = FlowRateTracker()
         self.metrics = MetricsPublisher(ROOT / CONFIG['metrics_path'])
-        self._pendings: tp.Dict[str, PendingStatRequest] = {}  # optional: assemble OFP multipart replies by xid
+        self._pendings: tp.Dict[int, PendingStatRequest] = {}  # optional: assemble OFP multipart replies by xid
+        self._request_timeout = float(CONFIG.get('request_timeout', 5.0))
         self._poll_thread = hub.spawn(self._poll_loop)
 
     def on_switch_reset(self, dpid):
@@ -68,8 +69,13 @@ class FlowMonitorApp(ForwardingSwitch):
                 eth_type=0x0800,
             )
         )
-
-        pass
+        datapath.set_xid(msg)
+        
+        self._pendings[datapath.id] = PendingStatRequest(
+            start_time=time.monotonic(),
+            xid=msg.xid,
+        )
+        datapath.send_msg(msg)
 
     @set_ev_cls(ofp_event.EventOFPFlowStatsReply, MAIN_DISPATCHER)
     def flow_stats_reply_handler(self, ev):
@@ -97,4 +103,4 @@ class FlowMonitorApp(ForwardingSwitch):
         return []
 
     def _is_deadlined(self, pending: PendingStatRequest) -> bool:
-        return not pending
+        return time.monotonic() - pending.start_time >= self._request_timeout
