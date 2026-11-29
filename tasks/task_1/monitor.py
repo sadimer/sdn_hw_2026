@@ -3,17 +3,16 @@
 Pure Python: the tests exercise this module without Mininet or OSKen.
 """
 from common.models import FlowCounter, SourceRate
+from tasks.task_1.models import DatapathStatisticStorage
 
 
 class FlowRateTracker:
     def __init__(self):
-        # TODO: store previous samples independently for each datapath.
-        pass
+        self._snapshots: dict[int, DatapathStatisticStorage] = {}
 
     def reset(self, dpid: int) -> None:
         """Discard old measurements when a switch disconnects/reconnects."""
-        # TODO
-        pass
+        self._snapshots.pop(dpid, None)
 
     def update(
         self, dpid: int, timestamp: float, flows: list[FlowCounter]
