@@ -59,7 +59,7 @@ class FlowMonitorApp(ForwardingSwitch):
         if pending and not self._is_deadlined(pending):
             return
 
-        ofp, parser = datapath.ofproto, datapath.ofproto_parser
+        parser = datapath.ofproto_parser
 
         msg = parser.OFPFlowStatsRequest(
             datapath=datapath,
