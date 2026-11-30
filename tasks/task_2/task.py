@@ -13,6 +13,7 @@ if str(ROOT) not in sys.path:
 
 from tasks.task_1.task import FlowMonitorApp
 from tasks.task_2.policy import PolicyEngine
+from common.forwarding import BLOCK_PRIORITY
 
 POLICY = json.loads((ROOT / 'config/policies.json').read_text(encoding='utf-8'))
 
@@ -28,20 +29,28 @@ class AnomalyDetectionApp(FlowMonitorApp):
             self.policy.reset(dpid)
 
     def after_rates(self, dpid, timestamp, rates):
-        """TODO: check rates using PolicyEngine and add OFP drop flows."""
-        pass
+        """Checks rates using PolicyEngine and add OFP drop flows."""
+        decisions = self.policy.evaluate(dpid, timestamp, rates)
+        datapath = self.datapaths.get(dpid)
+        if datapath is None:
+            return
+        for d in decisions:
+            self.logger.warning('dpid=%s src=%s blocked for %ss (pps=%.2f)', dpid, d.src_ip, d.block_seconds, rates[d.src_ip].pps)
+            self.install_block(datapath, d.src_ip, d.block_seconds)
 
     def install_block(self, datapath, src_ip, seconds):
-        """TODO: send a higher-priority IPv4 src drop flow.
-
-        Requirements:
-        * match eth_type=0x0800 and ipv4_src=src_ip
-        * priority higher than the forwarding rules
-        * no output actions/instructions (drop)
-        * hard_timeout=seconds; block disappears automatically in OVS
-        * leave ARP and traffic of other sources untouched
-        """
-        pass
+        """Sends a higher-priority IPv4 src drop flow."""
+        ofp, parser = datapath.ofproto, datapath.ofproto_parser
+        match = parser.OFPMatch(eth_type=0x0800, ipv4_src=src_ip)
+        datapath.send_msg(parser.OFPFlowMod(
+            datapath=datapath,
+            command=ofp.OFPFC_ADD,
+            priority=BLOCK_PRIORITY,
+            match=match,
+            instructions=[],
+            hard_timeout=seconds,
+            idle_timeout=0,
+        ))
 
     def blocked_sources(self, dpid, timestamp):
         return self.policy.active(dpid, timestamp)
