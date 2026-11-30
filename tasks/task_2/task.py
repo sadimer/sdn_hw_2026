@@ -3,6 +3,7 @@
 Start from the repository root:
     osken-manager --ofp-tcp-listen-port 6653 tasks/task_2/task.py
 """
+
 import json
 import sys
 from pathlib import Path
@@ -13,8 +14,9 @@ if str(ROOT) not in sys.path:
 
 from tasks.task_1.task import FlowMonitorApp
 from tasks.task_2.policy import PolicyEngine
+from common.forwarding import BLOCK_PRIORITY
 
-POLICY = json.loads((ROOT / 'config/policies.json').read_text(encoding='utf-8'))
+POLICY = json.loads((ROOT / "config/policies.json").read_text(encoding="utf-8"))
 
 
 class AnomalyDetectionApp(FlowMonitorApp):
@@ -24,12 +26,19 @@ class AnomalyDetectionApp(FlowMonitorApp):
 
     def on_switch_reset(self, dpid):
         super().on_switch_reset(dpid)
-        if hasattr(self, 'policy'):
+        if hasattr(self, "policy"):
             self.policy.reset(dpid)
 
     def after_rates(self, dpid, timestamp, rates):
         """TODO: check rates using PolicyEngine and add OFP drop flows."""
-        pass
+        datapath = self.datapaths.get(dpid)
+        if datapath is None:
+            return
+
+        new_blocks = self.policy.evaluate(dpid, timestamp, rates)
+
+        for block in new_blocks:
+            self.install_block(datapath, block.src_ip, block.block_seconds)
 
     def install_block(self, datapath, src_ip, seconds):
         """TODO: send a higher-priority IPv4 src drop flow.
@@ -41,7 +50,25 @@ class AnomalyDetectionApp(FlowMonitorApp):
         * hard_timeout=seconds; block disappears automatically in OVS
         * leave ARP and traffic of other sources untouched
         """
-        pass
+        parser = datapath.ofproto_parser
+        match = parser.OFPMatch(eth_type=0x0800, ipv4_src=src_ip)
+
+        flow = parser.OFPFlowMod(
+            datapath=datapath,
+            priority=BLOCK_PRIORITY,
+            match=match,
+            instructions=[],
+            hard_timeout=seconds,
+        )
+
+        datapath.send_msg(flow)
+
+        self.logger.info(
+            "Blocked source %s on switch %s for %s seconds",
+            src_ip,
+            datapath.id,
+            seconds,
+        )
 
     def blocked_sources(self, dpid, timestamp):
         return self.policy.active(dpid, timestamp)
