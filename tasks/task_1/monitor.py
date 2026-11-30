@@ -8,15 +8,15 @@ from common.models import FlowCounter, SourceRate
 class FlowRateTracker:
     def __init__(self):
         # TODO: store previous samples independently for each datapath.
-        pass
+        self._previous = dict()
 
     def reset(self, dpid: int) -> None:
         """Discard old measurements when a switch disconnects/reconnects."""
         # TODO
-        pass
+        self._previous.pop(dpid, None)
 
     def update(
-        self, dpid: int, timestamp: float, flows: list[FlowCounter]
+            self, dpid: int, timestamp: float, flows: list[FlowCounter]
     ) -> dict[str, SourceRate]:
         """Return per-source cumulative counters and latest pps/bps.
 
@@ -29,4 +29,35 @@ class FlowRateTracker:
         * Do not mix different switch DPIDs.
         """
         # TODO: implement the algorithm. Returning {} is intentional.
-        return {}
+        rates = {}
+
+        dt = 0
+        if self._previous.get(dpid) is not None:
+            dt = timestamp - self._previous[dpid]["timestamp"]
+
+        for flowCounter in flows:
+            if rates.get(flowCounter.src_ip) is None:
+                rates[flowCounter.src_ip] = {
+                    "packets": 0,
+                    "bytes": 0,
+                    "pps": 0.0,
+                    "bps": 0.0,
+                }
+            rates[flowCounter.src_ip]["packets"] += flowCounter.packets
+            rates[flowCounter.src_ip]["bytes"] += flowCounter.bytes
+            if self._previous.get(dpid) is None:
+                continue
+
+            if dt > 0 and self._previous[dpid]["flows"].get(flowCounter.flow_id) is not None:
+                old_flow = self._previous[dpid]["flows"].get(flowCounter.flow_id)
+                if old_flow.duration is None or flowCounter.duration is None or old_flow.duration <= flowCounter.duration:
+                    if (flowCounter.packets - old_flow.packets >= 0):
+                        rates[flowCounter.src_ip]["pps"] += (flowCounter.packets - old_flow.packets) / dt
+                    if (flowCounter.bytes - old_flow.bytes >= 0):
+                        rates[flowCounter.src_ip]["bps"] += (flowCounter.bytes - old_flow.bytes) * 8 / dt
+
+        self._previous[dpid] = {"timestamp": timestamp, "flows": {flow.flow_id: flow for flow in flows}}
+        return {
+            ip: SourceRate(**rate)
+            for ip, rate in rates.items()
+        }
