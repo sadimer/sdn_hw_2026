@@ -11,6 +11,11 @@ ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+from os_ken.controller import ofp_event
+from os_ken.controller.handler import MAIN_DISPATCHER, set_ev_cls
+from os_ken.lib.packet import ether_types
+
+from common.forwarding import BLOCK_PRIORITY
 from tasks.task_1.task import FlowMonitorApp
 from tasks.task_2.policy import PolicyEngine
 
@@ -28,20 +33,38 @@ class AnomalyDetectionApp(FlowMonitorApp):
             self.policy.reset(dpid)
 
     def after_rates(self, dpid, timestamp, rates):
-        """TODO: check rates using PolicyEngine and add OFP drop flows."""
-        pass
+        datapath = self.datapaths.get(dpid)
+        if datapath is None:
+            return
+        for decision in self.policy.evaluate(dpid, timestamp, rates):
+            max_pps = self.policy.limits[decision.src_ip][0]
+            self.logger.warning("dpid=%s block %s: %.1f pps > %s pps, drop for %s s", dpid,
+                                decision.src_ip, rates[decision.src_ip].pps, max_pps, decision.block_seconds)
+            self.install_block(datapath, decision.src_ip, decision.block_seconds)
 
     def install_block(self, datapath, src_ip, seconds):
-        """TODO: send a higher-priority IPv4 src drop flow.
+        ofp = datapath.ofproto
+        parser = datapath.ofproto_parser
+        datapath.send_msg(parser.OFPFlowMod(
+            datapath=datapath,
+            priority=BLOCK_PRIORITY,
+            match=parser.OFPMatch(eth_type=ether_types.ETH_TYPE_IP, ipv4_src=src_ip),
+            instructions=[],
+            hard_timeout=seconds,
+            flags=ofp.OFPFF_SEND_FLOW_REM,
+        ))
 
-        Requirements:
-        * match eth_type=0x0800 and ipv4_src=src_ip
-        * priority higher than the forwarding rules
-        * no output actions/instructions (drop)
-        * hard_timeout=seconds; block disappears automatically in OVS
-        * leave ARP and traffic of other sources untouched
-        """
-        pass
+    @set_ev_cls(ofp_event.EventOFPFlowRemoved, MAIN_DISPATCHER)
+    def flow_removed_handler(self, ev):
+        msg = ev.msg
+        if msg.priority != BLOCK_PRIORITY:
+            return
+        if msg.reason == msg.datapath.ofproto.OFPRR_HARD_TIMEOUT:
+            why = "hard_timeout"
+        else:
+            why = f"reason {msg.reason}"
+        self.logger.warning("dpid=%s unblock %s: switch removed the drop rule (%s)",
+                            msg.datapath.id, msg.match.get("ipv4_src"), why)
 
     def blocked_sources(self, dpid, timestamp):
         return self.policy.active(dpid, timestamp)

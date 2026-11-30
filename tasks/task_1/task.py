@@ -15,13 +15,15 @@ if str(ROOT) not in sys.path:
 from os_ken.controller import ofp_event
 from os_ken.controller.handler import MAIN_DISPATCHER, set_ev_cls
 from os_ken.lib import hub
+from os_ken.lib.packet import ether_types
 
-from common.forwarding import ForwardingSwitch
+from common.forwarding import FORWARD_COOKIE, FULL_COOKIE_MASK, ForwardingSwitch
 from common.metrics import MetricsPublisher
 from common.ofp_helpers import forwarding_counters
 from tasks.task_1.monitor import FlowRateTracker
 
 CONFIG = json.loads((ROOT / 'config/monitor.json').read_text(encoding='utf-8'))
+STATS_TIMEOUT = 2 * float(CONFIG["poll_interval"])
 
 
 class FlowMonitorApp(ForwardingSwitch):
@@ -45,23 +47,33 @@ class FlowMonitorApp(ForwardingSwitch):
             hub.sleep(float(CONFIG['poll_interval']))
 
     def request_stats(self, datapath):
-        """TODO: periodically send OFPFlowStatsRequest to a switch.
+        waiting = self._pending.get(datapath.id)
+        if waiting is not None:
+            if time.monotonic() - waiting["sent"] < STATS_TIMEOUT:
+                return
+            self.logger.warning("dpid=%s: reply to xid=%s is lost, asking again", datapath.id, waiting["xid"])
 
-        Request only the IPv4 forwarding rules (FORWARD_COOKIE) where possible.
-        Do not send a new request if the previous one is still outstanding,
-        unless it has timed out.
-        """
-        pass
+        parser = datapath.ofproto_parser
+        match = parser.OFPMatch(eth_type=ether_types.ETH_TYPE_IP)
+        request = parser.OFPFlowStatsRequest(datapath, cookie=FORWARD_COOKIE, cookie_mask=FULL_COOKIE_MASK,
+                                             match=match)
+        datapath.send_msg(request)
+        self._pending[datapath.id] = {"xid": request.xid, "sent": time.monotonic(), "parts": []}
 
     @set_ev_cls(ofp_event.EventOFPFlowStatsReply, MAIN_DISPATCHER)
     def flow_stats_reply_handler(self, ev):
-        """TODO: process stats reply, including OFPMPF_REPLY_MORE fragments.
+        reply = ev.msg
+        dpid = reply.datapath.id
+        waiting = self._pending.get(dpid)
+        if waiting is None or reply.xid != waiting["xid"]:
+            return
 
-        Ignore late responses to obsolete requests. Use forwarding_counters()
-        to convert OFPFlowStats to FlowCounter objects. Then call:
-            self.publish_sample(dpid, time.monotonic(), flow_counters)
-        """
-        pass
+        waiting["parts"].extend(reply.body)
+        if reply.flags & reply.datapath.ofproto.OFPMPF_REPLY_MORE:
+            return
+
+        del self._pending[dpid]
+        self.publish_sample(dpid, time.monotonic(), forwarding_counters(waiting["parts"]))
 
     def publish_sample(self, dpid, timestamp, flow_counters):
         rates = self.tracker.update(dpid, timestamp, flow_counters)
