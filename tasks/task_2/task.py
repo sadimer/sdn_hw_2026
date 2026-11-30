@@ -29,7 +29,9 @@ class AnomalyDetectionApp(FlowMonitorApp):
 
     def after_rates(self, dpid, timestamp, rates):
         """TODO: check rates using PolicyEngine and add OFP drop flows."""
-        pass
+        nec_to_block = self.policy.evaluate(dpid,timestamp, rates)
+        for block_dec in nec_to_block:
+            self.install_block(self.datapaths[dpid],block_dec.src_ip,block_dec.block_seconds)
 
     def install_block(self, datapath, src_ip, seconds):
         """TODO: send a higher-priority IPv4 src drop flow.
@@ -41,7 +43,26 @@ class AnomalyDetectionApp(FlowMonitorApp):
         * hard_timeout=seconds; block disappears automatically in OVS
         * leave ARP and traffic of other sources untouched
         """
-        pass
+
+        parser = datapath.ofproto_parser
+        ofproto = datapath.ofproto
+
+        match = parser.OFPMatch(
+            eth_type=0x0800,
+            ipv4_src=src_ip,
+        )
+
+        request = parser.OFPFlowMod(
+            datapath=datapath,
+            command=ofproto.OFPFC_ADD,
+            match=match,
+            priority=300,
+            hard_timeout=seconds,
+            instructions=[]
+        )
+
+        datapath.send_msg(request)
+
 
     def blocked_sources(self, dpid, timestamp):
         return self.policy.active(dpid, timestamp)
