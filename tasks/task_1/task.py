@@ -16,13 +16,13 @@ from os_ken.controller import ofp_event
 from os_ken.controller.handler import MAIN_DISPATCHER, set_ev_cls
 from os_ken.lib import hub
 
-from common.forwarding import ForwardingSwitch
+from common.forwarding import ForwardingSwitch, FORWARD_COOKIE
 from common.metrics import MetricsPublisher
 from common.ofp_helpers import forwarding_counters
 from tasks.task_1.monitor import FlowRateTracker
 
 CONFIG = json.loads((ROOT / 'config/monitor.json').read_text(encoding='utf-8'))
-
+TIMEOUT = 3 * float(CONFIG['poll_interval'])
 
 class FlowMonitorApp(ForwardingSwitch):
     def __init__(self, *args, **kwargs):
@@ -51,7 +51,24 @@ class FlowMonitorApp(ForwardingSwitch):
         Do not send a new request if the previous one is still outstanding,
         unless it has timed out.
         """
-        pass
+        parser = datapath.ofproto_parser
+        dpid = datapath.id
+        pending = self._pending.get(dpid)
+        if pending is not None:
+            if (time.monotonic() - pending['start'] < TIMEOUT):
+                return
+            self._pending.pop(dpid, None)
+        req = parser.OFPFlowStatsRequest(
+            datapath,
+            cookie = FORWARD_COOKIE,
+            cookie_mask = 0xFFFFFFFFFFFFFFFF
+            )
+        datapath.send_msg(req)
+        self._pending[dpid] = {
+            'xid': req.xid,
+            'flows': [],
+            'start': time.monotonic()
+            }
 
     @set_ev_cls(ofp_event.EventOFPFlowStatsReply, MAIN_DISPATCHER)
     def flow_stats_reply_handler(self, ev):
@@ -61,7 +78,25 @@ class FlowMonitorApp(ForwardingSwitch):
         to convert OFPFlowStats to FlowCounter objects. Then call:
             self.publish_sample(dpid, time.monotonic(), flow_counters)
         """
-        pass
+        msg = ev.msg
+        ofproto = msg.datapath.ofproto
+        dpid = msg.datapath.id
+        pending = self._pending.get(dpid)
+        if pending is None:
+            return
+        xid = pending.get('xid')
+        if (xid is None) or (xid != msg.xid):
+            return
+
+        flow_info = forwarding_counters(msg.body)
+        pending['flows'] += flow_info
+        if (msg.flags & ofproto.OFPMPF_REPLY_MORE):
+            return
+
+        flows = pending['flows']
+        self._pending.pop(dpid, None)
+        self.publish_sample(dpid, time.monotonic(), flows)
+        
 
     def publish_sample(self, dpid, timestamp, flow_counters):
         rates = self.tracker.update(dpid, timestamp, flow_counters)
