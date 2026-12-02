@@ -16,7 +16,7 @@ from os_ken.controller import ofp_event
 from os_ken.controller.handler import MAIN_DISPATCHER, set_ev_cls
 from os_ken.lib import hub
 
-from common.forwarding import ForwardingSwitch
+from common.forwarding import FORWARD_COOKIE, FULL_COOKIE_MASK, ForwardingSwitch
 from common.metrics import MetricsPublisher
 from common.ofp_helpers import forwarding_counters
 from tasks.task_1.monitor import FlowRateTracker
@@ -29,7 +29,7 @@ class FlowMonitorApp(ForwardingSwitch):
         super().__init__(*args, **kwargs)
         self.tracker = FlowRateTracker()
         self.metrics = MetricsPublisher(ROOT / CONFIG['metrics_path'])
-        self._pending = {}  # optional: assemble OFP multipart replies by xid
+        self._pending = {}
         self._poll_thread = hub.spawn(self._poll_loop)
 
     def on_switch_reset(self, dpid):
@@ -45,23 +45,56 @@ class FlowMonitorApp(ForwardingSwitch):
             hub.sleep(float(CONFIG['poll_interval']))
 
     def request_stats(self, datapath):
-        """TODO: periodically send OFPFlowStatsRequest to a switch.
+        """Periodically send OFPFlowStatsRequest to a switch.
 
         Request only the IPv4 forwarding rules (FORWARD_COOKIE) where possible.
         Do not send a new request if the previous one is still outstanding,
         unless it has timed out.
         """
-        pass
+        dpid = datapath.id
+        now = time.monotonic()
+        timeout = 3 * float(CONFIG['poll_interval'])
+        pending = self._pending.get(dpid)
+        if pending is not None and now - pending['sent'] < timeout:
+            return
+
+        ofp, parser = datapath.ofproto, datapath.ofproto_parser
+        request = parser.OFPFlowStatsRequest(
+            datapath,
+            0,
+            ofp.OFPTT_ALL,
+            ofp.OFPP_ANY,
+            ofp.OFPG_ANY,
+            cookie=FORWARD_COOKIE,
+            cookie_mask=FULL_COOKIE_MASK,
+            match=parser.OFPMatch(eth_type=0x0800),
+        )
+        datapath.send_msg(request)
+        self._pending[dpid] = {'xid': request.xid, 'sent': now, 'stats': []}
 
     @set_ev_cls(ofp_event.EventOFPFlowStatsReply, MAIN_DISPATCHER)
     def flow_stats_reply_handler(self, ev):
-        """TODO: process stats reply, including OFPMPF_REPLY_MORE fragments.
+        """Process stats reply, including OFPMPF_REPLY_MORE fragments.
 
         Ignore late responses to obsolete requests. Use forwarding_counters()
         to convert OFPFlowStats to FlowCounter objects. Then call:
             self.publish_sample(dpid, time.monotonic(), flow_counters)
         """
-        pass
+        msg = ev.msg
+        datapath = msg.datapath
+        dpid = datapath.id
+
+        pending = self._pending.get(dpid)
+        if pending is None or pending['xid'] != msg.xid:
+            return
+
+        pending['stats'].extend(msg.body)
+        if msg.flags & datapath.ofproto.OFPMPF_REPLY_MORE:
+            return
+
+        del self._pending[dpid]
+        counters = forwarding_counters(pending['stats'])
+        self.publish_sample(dpid, time.monotonic(), counters)
 
     def publish_sample(self, dpid, timestamp, flow_counters):
         rates = self.tracker.update(dpid, timestamp, flow_counters)
