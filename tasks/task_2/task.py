@@ -15,7 +15,8 @@ from tasks.task_1.task import FlowMonitorApp
 from tasks.task_2.policy import PolicyEngine
 
 POLICY = json.loads((ROOT / 'config/policies.json').read_text(encoding='utf-8'))
-
+BLOCK_PRIORITY = 300
+BLOCK_COOKIE = 0xB10C0001   
 
 class AnomalyDetectionApp(FlowMonitorApp):
     def __init__(self, *args, **kwargs):
@@ -29,7 +30,14 @@ class AnomalyDetectionApp(FlowMonitorApp):
 
     def after_rates(self, dpid, timestamp, rates):
         """TODO: check rates using PolicyEngine and add OFP drop flows."""
-        pass
+        decisions = self.policy.evaluate(dpid, timestamp, rates)
+        if not decisions:
+            return
+        datapath = self.datapaths.get(dpid)
+        for decision in decisions:
+            self.install_block(datapath, decision.src_ip, decision.block_seconds)
+            self.logger.warning('BLOCK dpid=%s src=%s for %ss',
+                                dpid, decision.src_ip, decision.block_seconds)
 
     def install_block(self, datapath, src_ip, seconds):
         """TODO: send a higher-priority IPv4 src drop flow.
@@ -41,6 +49,23 @@ class AnomalyDetectionApp(FlowMonitorApp):
         * hard_timeout=seconds; block disappears automatically in OVS
         * leave ARP and traffic of other sources untouched
         """
+        ofproto = datapath.ofproto
+        parser = datapath.ofproto_parser
+
+        match = parser.OFPMatch(eth_type=0x0800, ipv4_src=src_ip)
+        mod = parser.OFPFlowMod(
+            datapath=datapath,
+            cookie=BLOCK_COOKIE,  
+            command=ofproto.OFPFC_ADD,
+            idle_timeout=0,
+            hard_timeout=int(seconds),
+            priority=BLOCK_PRIORITY,
+            buffer_id=ofproto.OFP_NO_BUFFER,
+            match=match,
+            instructions=[],        
+        )
+        datapath.send_msg(mod)
+
         pass
 
     def blocked_sources(self, dpid, timestamp):
