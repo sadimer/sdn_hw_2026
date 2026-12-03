@@ -25,39 +25,38 @@ tests/unit/test_task_2.py ..........                                     [100%]
 
 ## 3. Пример metrics.json
 {
-  "generated_at": "2026-12-03T09:55:49.160746+00:00",
-  "switches": {
-    "1": {
-      "monotonic_timestamp": 1347.350894982,
-      "sources": {
-        "10.0.0.1": {
-          "packets": 4,
-          "bytes": 392,
-          "pps": 0.0,
-          "bps": 0.0
-        },
-        "10.0.0.4": {
-          "packets": 4,
-          "bytes": 392,
-          "pps": 0.0,
-          "bps": 0.0
+    "generated_at": "2026-12-03T10:21:40.636520+00:00",
+    "switches": {
+        "1": {
+            "monotonic_timestamp": 2898.826648747,
+            "sources": {
+                "10.0.0.1": {
+                    "packets": 2,
+                    "bytes": 196,
+                    "pps": 0.998,
+                    "bps": 782.499
+                },
+                "10.0.0.4": {
+                    "packets": 2,
+                    "bytes": 196,
+                    "pps": 0.998,
+                    "bps": 782.499
+                }
+            },
+            "top_talkers": [
+                {
+                    "src_ip": "10.0.0.1",
+                    "pps": 0.998
+                },
+                {
+                    "src_ip": "10.0.0.4",
+                    "pps": 0.998
+                }
+            ],
+            "blocked": []
         }
-      },
-      "top_talkers": [
-        {
-          "src_ip": "10.0.0.1",
-          "pps": 0.0
-        },
-        {
-          "src_ip": "10.0.0.4",
-          "pps": 0.0
-        }
-      ],
-      "blocked": []
     }
-  }
 }
-
 ## 4. Вывод ovs-ofctl dump-flows
 Вывод до:
 OFPST_FLOW reply (OF1.3) (xid=0x2):
