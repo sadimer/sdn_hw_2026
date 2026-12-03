@@ -8,12 +8,13 @@ from common.models import FlowCounter, SourceRate
 class FlowRateTracker:
     def __init__(self):
         # TODO: store previous samples independently for each datapath.
-        pass
+        self._prev = {}
+
 
     def reset(self, dpid: int) -> None:
         """Discard old measurements when a switch disconnects/reconnects."""
         # TODO
-        pass
+        self._prev.pop(dpid, None)
 
     def update(
         self, dpid: int, timestamp: float, flows: list[FlowCounter]
@@ -29,4 +30,55 @@ class FlowRateTracker:
         * Do not mix different switch DPIDs.
         """
         # TODO: implement the algorithm. Returning {} is intentional.
-        return {}
+        packets = {}
+        bytes = {}
+        for flow in flows:
+            ip = flow.src_ip
+            packets.setdefault(ip, 0)
+            bytes.setdefault(ip, 0)
+            packets[ip] += flow.packets
+            bytes[ip] += flow.bytes
+
+        inc_packets = dict.fromkeys(packets, 0)
+        inc_bytes = dict.fromkeys(bytes, 0)
+
+        prev = self._prev.get(dpid)
+        dt = 0.0
+        if prev is not None:
+            dt = timestamp - prev['time']
+            if dt > 0:
+                for flow in flows:
+                    old = prev['flows'].get(flow.flow_id)
+                    if old is None:
+                        continue  # new flow: 0
+                    if (flow.duration is not None and old[2] is not None
+                            and flow.duration < old[2]):
+                        continue #new flow: 0
+                    inc_packets[flow.src_ip] += max(0, flow.packets - old[0])
+                    inc_bytes[flow.src_ip] += max(0, flow.bytes - old[1])
+
+        if prev is None or dt > 0:    
+            self._prev[dpid] = {}
+            self._prev[dpid]['time'] = timestamp
+            self._prev[dpid]['flows'] = {}
+            for flow in flows:
+                self._prev[dpid]['flows'].setdefault(
+                    flow.flow_id, 
+                    (flow.packets, flow.bytes, flow.duration)
+                    )
+
+        result = {}
+        for ip in packets:
+            if dt > 0:
+                pps = inc_packets[ip] / dt
+                bps = inc_bytes[ip] * 8 / dt
+            else:
+                pps = 0.0
+                bps = 0.0
+            result[ip] = SourceRate(
+                packets=packets[ip],
+                bytes=bytes[ip],
+                pps=pps,
+                bps=bps,
+            )
+        return result
